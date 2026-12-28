@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Run</title>
+<meta name="claude:search" content="A simple running tracker sized for Meta Ray-Ban Display glasses. It shows distance in large numbers with a live drawing of the route, time, pace, average pace and estimated calories. It pauses its clock when you stop, calls out each mile, and has a demo run. White and lime on black. Works with arrow keys and Enter. Also known as a run tracker, jogging app or GPS pace display.">
+<meta name="application-name" content="Run">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* 1rem = 10px on the 600x600 glasses display; everything scales down together on a phone */
+:root{color-scheme:dark;--soft:#c9d3da;--line:#6d7a83;--go:#d4ff4f}
+html{font-size:clamp(5px,calc(100vmin / 60),10px);background:#000}
+*{box-sizing:border-box;min-width:0;margin:0}
+[hidden]{display:none!important}
+body{background:#000;color:#fff;font:500 2.6rem/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{width:100%;max-width:60rem;height:60rem;margin:auto;padding:2.4rem;display:flex;flex-direction:column;gap:1.4rem}
+button,input{font:inherit;color:inherit;background:#000;border:.2rem solid var(--line);border-radius:1.6rem;padding:1.2rem 2rem}
+button{cursor:pointer}
+:focus{outline:.5rem solid var(--go);outline-offset:.1rem;background:#26300a}
+.top{display:flex;justify-content:space-between;color:var(--soft);font-size:2.4rem;min-height:2.9rem}
+.big{font-weight:700;line-height:1;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+#dist{font-size:12.5rem}
+#dist small{font-size:3.6rem;letter-spacing:0;margin-left:1rem;color:var(--soft)}
+#banner{color:var(--go);font-weight:700;font-size:3rem;min-height:3.6rem}
+.mid{display:flex;gap:2.4rem;margin-top:auto;align-items:center}
+.route{flex:none;width:21rem;height:21rem;overflow:visible}
+.route path{fill:none;stroke:#fff;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.route .from{fill:#000;stroke:#fff;stroke-width:2.5}
+.route .here{fill:var(--go)}
+.stats{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2rem 1.4rem}
+.stats b{display:block;font-size:4.8rem;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;letter-spacing:-.02em;white-space:nowrap}
+.stats b.long{font-size:3.7rem;line-height:5.3rem}
+.stats span{color:var(--soft);font-size:2.3rem}
+.row{display:flex;gap:1.4rem}
+.row button{flex:1;min-height:7rem;padding-block:.6rem;font-weight:700;font-size:3.2rem}
+#hold{min-height:7rem;font-weight:600;transition:opacity .4s}
+/* While running, the control disappears so only your numbers are in view. A pinch brings it back. */
+#hold.quiet{opacity:0}
+#hold.armed{border-color:var(--go);color:#000;background:var(--go)}
+#go{min-height:15rem;font-size:6.4rem;font-weight:700;border-color:var(--go)}
+h1{font-size:5rem;line-height:1}
+.opt{display:flex;gap:1.4rem}
+.opt>*{flex:1;text-align:left}
+.last{display:flex;gap:2.4rem;align-items:center;margin-top:auto}
+.last .route{width:15rem;height:15rem}
+#note{color:var(--soft);font-size:2.4rem;line-height:1.35;white-space:pre-line}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main id="home">
+  <div class="top"><span id="homeClock"></span></div>
+  <h1>Run</h1>
+  <button id="go" type="button">Start</button>
+  <div class="opt">
+    <button id="weightBtn" type="button"></button>
+    <input id="weight" type="number" inputmode="numeric" min="60" max="500" placeholder="Weight in lb" aria-label="Your weight in pounds" hidden>
+    <button id="demo" type="button">Watch a demo</button>
+  </div>
+  <div class="last"><svg id="lastRoute" class="route" viewBox="0 0 100 100" role="img" aria-label="Route of your last run" hidden></svg><p id="note" role="status"></p></div>
+</main>
+
+<main id="live" hidden>
+  <div class="top"><span id="state"></span><span id="liveClock"></span></div>
+  <div id="dist" class="big"><span id="mi">0.00</span><small>mi</small></div>
+  <p id="banner" role="status"></p>
+  <div class="mid">
+    <svg id="route" class="route" viewBox="0 0 100 100" role="img" aria-label="Your route so far"></svg>
+    <div class="stats">
+      <div><b id="time">0:00</b><span>time</span></div>
+      <div><b id="cal">--</b><span>cal</span></div>
+      <div><b id="pace">--</b><span>pace now</span></div>
+      <div><b id="avg">--</b><span>average</span></div>
+    </div>
+  </div>
+  <button id="hold" type="button">Pause</button>
+  <div class="row" id="pausedRow" hidden>
+    <button id="resume" type="button">Resume</button>
+    <button id="finish" type="button">Finish</button>
+  </div>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const MILE = 1609.344, LB = 0.45359237;
+const SAVE = 'run-v1', RUNS = 'run-history-v1', WEIGHT = 'run-weight-lb';
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* nothing saved */ } },
+};
+
+// ---- Distance, pace and calories ----
+function meters(a, b) {
+  const r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 12742000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+const freshRun = t => ({ start: t, dist: 0, kcal: 0, pausedMs: 0, pausedAt: null, splits: [], last: null, smooth: null, seen: 0, recent: [], jumps: 0, idleFrom: null, path: [] });
+const IDLE = 10000;                          // standing this long stops the clock
+
+function addPoint(run, p) {
+  run.path.push([+p.lat.toFixed(6), +p.lon.toFixed(6)]);
+  if (run.path.length > 700) run.path = thin(run.path);
+}
+// Drop every other point, but keep the breaks (null) and both ends.
+const thin = path => path.filter((p, i) => !p || i % 2 === 0 || i === path.length - 1 || !path[i - 1] || !path[i + 1]);
+
+function addFix(run, fix, kg) {
+  if (!(fix.acc <= 35)) return;              // too vague to count
+  // Average out the wobble in GPS readings. After a gap, trust the new reading as it is.
+  const s = run.smooth, k = s && fix.t - run.seen < 10000 ? 0.35 : 1;
+  if (s && meters(s, fix) < 60) fix = { ...fix, lat: s.lat + (fix.lat - s.lat) * k, lon: s.lon + (fix.lon - s.lon) * k };
+  const quiet = fix.t - run.seen;
+  run.seen = fix.t;
+  if (!run.last) { addPoint(run, fix); run.last = fix; run.smooth = { lat: fix.lat, lon: fix.lon }; run.recent = [{ t: fix.t, d: run.dist }]; return; }
+  const d = meters(run.last, fix), dt = (fix.t - run.last.t) / 1000;
+  if (dt <= 0) return;
+  // GPS wanders while you stand still, so ignore steps smaller than its own error.
+  if (d < Math.max(6, Math.min(fix.acc, run.last.acc) * 0.7)) { if (!s || meters(s, fix) < 60) run.smooth = { lat: fix.lat, lon: fix.lon };
+    if (run.idleFrom === null && fix.t - run.last.t > IDLE) run.idleFrom = run.last.t;
+    return;
+  }
+  // After standing still, only the last few seconds of the wait were running.
+  const idle = run.idleFrom !== null;
+  const secs = idle ? Math.min(dt, d / 2.5) : dt, from = fix.t - secs * 1000;
+  const speed = d / (idle ? Math.min(dt, quiet / 1000 + 3) : dt);
+  if (speed > 9) {                           // faster than anyone runs: a bad reading
+    if (++run.jumps >= 4) { run.last = fix; run.smooth = { lat: fix.lat, lon: fix.lon }; run.jumps = 0; run.path.push(null); addPoint(run, fix); }
+    return;
+  }
+  run.jumps = 0;
+  if (idle) { run.pausedMs += from - run.idleFrom; run.idleFrom = null; run.recent = [{ t: from, d: run.dist }]; }
+  addPoint(run, fix);
+  run.smooth = { lat: fix.lat, lon: fix.lon };
+  const before = run.dist;
+  run.dist += d;
+  // About 1 calorie per kg per km running, and roughly three quarters of that walking.
+  if (kg) run.kcal += kg * (d / 1000) * (d / secs >= 2 ? 1 : 0.75);
+  const mile = Math.floor(run.dist / MILE);
+  if (mile > Math.floor(before / MILE)) {
+    const at = from + (fix.t - from) * ((mile * MILE - before) / d);
+    const total = at - run.start - run.pausedMs;
+    run.splits.push(total - run.splits.reduce((a, b) => a + b, 0));
+  }
+  run.last = fix;
+  run.recent.push({ t: fix.t, d: run.dist });
+  while (run.recent.length > 2 && fix.t - run.recent[1].t > 25000) run.recent.shift();
+}
+const elapsed = (run, t) => Math.max(0, (run.pausedAt ?? run.idleFrom ?? t) - run.start - run.pausedMs);
+function pace(run, t) {                      // ms per mile over about the last 25 seconds
+  const a = run.recent[0], b = run.recent[run.recent.length - 1];
+  if (!a || b === a || t - b.t > 12000) return null;
+  const d = b.d - a.d, ms = b.t - a.t;
+  return d < 15 ? null : ms / d * MILE;
+}
+
+const clockText = ms => {
+  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0');
+};
+// Fit the route in a square with north up, never zoomed in past about a block.
+function drawRoute(svg, path) {
+  const pts = path.filter(Boolean);
+  if (!pts.length) { svg.innerHTML = ''; return; }
+  const lat0 = pts[0][0], k = Math.cos(lat0 * Math.PI / 180) * 111320;
+  const xy = path.map(p => p && [(p[1] - pts[0][1]) * k, -(p[0] - lat0) * 111320]);
+  const xs = xy.filter(Boolean).map(p => p[0]), ys = xy.filter(Boolean).map(p => p[1]);
+  const mid = a => (Math.max(...a) + Math.min(...a)) / 2, span = a => Math.max(...a) - Math.min(...a);
+  const scale = 88 / Math.max(120, span(xs), span(ys)), cx = mid(xs), cy = mid(ys);
+  const at = p => [(50 + (p[0] - cx) * scale).toFixed(1), (50 + (p[1] - cy) * scale).toFixed(1)];
+  let d = '', pen = 'M';
+  for (const p of xy) { if (!p) { pen = 'M'; continue; } d += pen + at(p).join(' '); pen = 'L'; }
+  const [ax, ay] = at(xy.find(Boolean)), [bx, by] = at(xy.filter(Boolean).pop());
+  svg.innerHTML = `<path d="${d}"/><circle class="from" cx="${ax}" cy="${ay}" r="3.5"/><circle class="here" cx="${bx}" cy="${by}" r="5"/>`;
+}
+const wall = () => new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+// ---- App state ----
+let run = null, demo = null, watch = null, wake = null, armed = 0, touched = 0, banner = '', bannerUntil = 0, gpsError = '', lastSave = 0, drawn = -1;
+let weight = Number(store.get(WEIGHT)) || 0;
+// The demo runs on its own faster clock, so you don't wait ten minutes for a mile.
+const now = () => demo ? demo.t0 + (Date.now() - demo.t0) * demo.speed : Date.now();
+const paused = () => run && run.pausedAt !== null;
+
+function show() {
+  $('home').hidden = !!run; $('live').hidden = !run;
+  if (!run) {
+    $('homeClock').textContent = wall();
+    $('weightBtn').textContent = weight ? `Weight: ${weight} lb` : 'Set weight';
+    return;
+  }
+  const t = now();
+  $('liveClock').textContent = demo ? 'DEMO, 10x speed' : wall();
+  $('mi').textContent = (Math.floor(run.dist / MILE * 100) / 100).toFixed(2);
+  const ms = elapsed(run, t);
+  $('time').textContent = clockText(ms); $('time').className = ms >= 36e5 ? 'long' : '';
+  $('avg').textContent = run.dist > 80 ? clockText(ms / run.dist * MILE) : '--';
+  if (run.path.length !== drawn) { drawn = run.path.length; drawRoute($('route'), run.path); }
+  const p = paused() || run.idleFrom !== null ? null : pace(run, t);
+  $('pace').textContent = p && p < 30 * 60000 ? clockText(p) : '--';
+  $('cal').textContent = weight ? Math.round(run.kcal) : '--';
+  $('state').textContent = gpsError || (paused() ? 'Paused' : !run.last ? 'Finding GPS...' : t - run.seen > 15000 ? 'GPS lost' : run.idleFrom !== null ? 'Stopped, clock paused' : 'Running');
+  if (run.splits.length > (run.told || 0)) {
+    run.told = run.splits.length;
+    banner = `Mile ${run.told}: ${clockText(run.splits[run.told - 1])}`; bannerUntil = Date.now() + 8000;
+  }
+  $('banner').textContent = Date.now() < bannerUntil ? banner : paused() && !weight ? 'Set your weight to see calories' : '';
+  $('hold').hidden = paused(); $('pausedRow').hidden = !paused();
+  const hot = Date.now() < armed;
+  $('hold').textContent = hot ? 'Pinch again to pause' : 'Pinch to pause';
+  $('hold').className = hot ? 'armed' : Date.now() - touched > 6000 ? 'quiet' : '';
+}
+
+function onFix(p) {
+  gpsError = '';
+  if (!run || paused()) return;
+  addFix(run, { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: demo ? p.timestamp : Date.now() }, weight * LB);
+  if (!demo && Date.now() - lastSave > 3000) { lastSave = Date.now(); store.set(SAVE, run); }
+  show();
+}
+function onError(e) {
+  gpsError = e.code === 1 ? 'Location is off' : '';
+  if (e.code === 1 && run && !run.dist) {
+    stopGps(); run = null; store.del(SAVE); gpsError = ''; show(); $('go').focus();
+    $('note').textContent = "Location is blocked. Allow it for web apps in the Meta AI app, then press Start.";
+  }
+}
+function startGps() {
+  if (demo) return demoFixes();
+  stopGps();
+  if (!navigator.geolocation) return onError({ code: 1 });
+  watch = navigator.geolocation.watchPosition(onFix, onError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+  navigator.wakeLock?.request('screen').then(w => { wake = w; }, () => {});
+}
+function stopGps() {
+  if (watch !== null) navigator.geolocation.clearWatch(watch);
+  watch = null; clearInterval(demo?.timer);
+  wake?.release().catch(() => {}); wake = null;
+}
+
+function begin() {
+  run = freshRun(now()); drawn = -1; touched = Date.now(); armed = 0; bannerUntil = 0; $('note').textContent = '';
+  show(); $('hold').focus(); startGps();
+  if (run && !demo) store.set(SAVE, run);
+}
+function pause() {
+  run.pausedAt = run.idleFrom ?? now(); run.idleFrom = null; armed = 0; stopGps();
+  if (!demo) store.set(SAVE, run);
+  show(); $('resume').focus();
+}
+function resume() {
+  run.pausedMs += now() - run.pausedAt; run.pausedAt = null;
+  if (run.path.length) run.path.push(null);
+  run.last = null; run.smooth = null; run.recent = [];          // don't count ground covered while paused
+  touched = Date.now(); startGps(); show(); $('hold').focus();
+}
+function describe(r) {
+  const splits = (r.splits || []).slice(-6).map(clockText);
+  return `${r.miles.toFixed(2)} mi in ${clockText(r.ms)}` + (r.kcal ? `, ${r.kcal} cal` : '') + (splits.length ? `\nMiles: ${splits.join('  ')}` : '');
+}
+function showLast(title, r) {
+  $('note').textContent = `${title}: ${describe(r)}`;
+  $('lastRoute').toggleAttribute('hidden', !r.path?.length); drawRoute($('lastRoute'), r.path || []);
+}
+function finish() {
+  let path = run.path;
+  for (let i = 0; i < 4 && path.length > 200; i++) path = thin(path);
+  const r = { when: Date.now(), miles: +(run.dist / MILE).toFixed(2), ms: elapsed(run, now()), kcal: weight ? Math.round(run.kcal) : 0, splits: run.splits, path };
+  const wasDemo = demo;
+  stopGps(); run = null; demo = null; store.del(SAVE);
+  // Keep the drawing for the latest run only; older runs keep their numbers.
+  if (!wasDemo && r.miles >= 0.05) store.set(RUNS, [r, ...(store.get(RUNS) || []).map(({ path, ...rest }) => rest)].slice(0, 50));
+  show(); showLast(wasDemo ? 'Demo over' : 'Done', r); $('go').focus();
+}
+
+// ---- Demo run: a loop at roughly 8:45 a mile with realistic GPS wobble ----
+function demoFixes() {
+  clearInterval(demo.timer);
+  demo.timer = setInterval(() => {
+    const t = now(), s = (t - demo.t0) / 1000;
+    const moving = s < 300 ? s : Math.max(300, s - 40);   // waits 40 seconds at a light
+    const a = 3.05 * moving / 262, w = 190 + 62 * Math.sin(3 * a) + 34 * Math.cos(5 * a);
+    const j = () => (Math.random() - 0.5) * 3 / 111320;
+    onFix({ timestamp: t, coords: { latitude: 40 + w * Math.sin(a) / 111320 + j(), longitude: -100 + 1.25 * w * Math.cos(a) / 85300 + j(), accuracy: 6 } });
+  }, 200);
+}
+
+// ---- Controls ----
+$('go').addEventListener('click', () => { demo = null; begin(); });
+$('demo').addEventListener('click', () => { demo = { t0: Date.now(), speed: 10 }; begin(); });
+$('resume').addEventListener('click', resume);
+$('finish').addEventListener('click', finish);
+// Arms swing on a run, so one stray pinch must never stop the count.
+$('hold').addEventListener('click', () => {
+  touched = Date.now();
+  if (Date.now() < armed) pause(); else { armed = Date.now() + 4000; show(); }
+});
+$('weightBtn').addEventListener('click', () => {
+  $('weightBtn').hidden = true; $('weight').hidden = false; $('weight').value = weight || ''; $('weight').focus();
+});
+const closeWeight = () => { $('weight').hidden = true; $('weightBtn').hidden = false; };
+$('weight').addEventListener('change', () => {
+  const w = Math.round(Number($('weight').value));
+  if (w >= 60 && w <= 500) { weight = w; store.set(WEIGHT, w); $('note').textContent = ''; }
+  else $('note').textContent = 'Enter your weight in pounds, like 170.';
+  closeWeight(); show(); $('weightBtn').focus();
+});
+$('weight').addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('weight')) closeWeight(); }, 0));
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (run && !demo) store.set(SAVE, run); }
+  else if (run && !paused() && !demo) startGps();   // the display woke up mid-run
+  show();
+});
+setInterval(show, 500);
+
+// Pick up a run that was interrupted by a reload.
+const saved = store.get(SAVE);
+if (saved && saved.start && Array.isArray(saved.recent)) {
+  run = { ...freshRun(saved.start), ...saved }; touched = Date.now();
+  if (run.pausedAt === null && Date.now() - (run.seen || run.start) > 30 * 60000) run.pausedAt = run.seen || run.start;
+  show();
+  if (paused()) $('resume').focus(); else { startGps(); $('hold').focus(); }
+} else {
+  const lastRun = (store.get(RUNS) || [])[0];
+  if (lastRun) showLast('Last run', lastRun);
+  else $('note').textContent = weight ? '' : 'Set your weight once so it can estimate calories.';
+  show(); $('go').focus();
+}
+}
+</script>
+</body>
+</html>
