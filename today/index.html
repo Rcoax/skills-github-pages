@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Today</title>
-<meta name="claude:search" content="A one-screen daily planner sized for Meta Ray-Ban Display glasses. It shows the time, the hardest task first, two more tasks and four daily habits to check off, on a black background with bright lime accents. Works with arrow keys and Enter. Also known as a to-do list, daily checklist or morning screen.">
+<meta name="claude:search" content="A one-screen daily planner sized for Meta Ray-Ban Display glasses. It shows the time, four large daily habits to check off and up to three optional tasks, on a black background with bright lime accents. Works with arrow keys and Enter. Also known as a to-do list, daily checklist or morning screen.">
 <meta name="application-name" content="Today">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -23,23 +23,21 @@ time{font-size:7.6rem;font-weight:700;line-height:1;letter-spacing:-.02em;font-v
 #date{flex:1;color:var(--soft);font-size:2.4rem}
 #hear{padding:1.2rem 1.8rem;font-size:2.4rem}
 #say{font-size:2.7rem;font-weight:600;color:var(--go);min-height:3.3rem}
-.row{display:flex;gap:1.2rem;min-height:7rem}
-.row.hard{min-height:12.4rem}
-.task{flex:1;display:flex;align-items:center;gap:1.6rem;padding:.8rem 1.8rem}
-.hard .task,.hard input{font-size:3.6rem;font-weight:700;border-color:var(--go)}
+.row{display:flex;gap:1.2rem;min-height:6rem}
+.task{flex:1;display:flex;align-items:center;gap:1.6rem;padding:.6rem 1.8rem}
 .task span{flex:1;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;line-clamp:1;overflow-wrap:anywhere}
-.hard .task span{-webkit-line-clamp:2;line-clamp:2}
 .edit{padding:0 1.6rem;font-size:2.2rem;color:var(--soft)}
-.row input{flex:1;width:100%;padding:.8rem 1.8rem;border-style:dashed}
+.row input{flex:1;width:100%;padding:.6rem 1.8rem;border-style:dashed}
 input::placeholder{color:var(--soft);opacity:1;font-weight:500}
 .box{flex:none;width:3.2rem;height:3.2rem;border:.3rem solid currentColor;border-radius:.8rem;display:grid;place-items:center}
 .box svg{width:2.4rem;height:2.4rem;opacity:0;stroke:#000;stroke-width:4;fill:none}
 [aria-pressed=true] .box{background:var(--go);border-color:var(--go)}
 [aria-pressed=true] .box svg{opacity:1}
 [aria-pressed=true] span{text-decoration:line-through;color:var(--soft)}
-#habits{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1.2rem;margin-top:auto}
-#habits button{display:flex;flex-direction:column;align-items:center;gap:.7rem;padding:1.1rem .4rem;font-size:2.2rem}
-#habits span{flex:none}
+#habits{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.2rem;min-height:20rem}
+#habits button{display:flex;align-items:center;gap:1.6rem;padding:1rem 2rem;font-size:3.6rem;font-weight:700;border-color:var(--soft)}
+#habits .box{width:4.4rem;height:4.4rem;border-radius:1.1rem}
+#habits .box svg{width:3.4rem;height:3.4rem}
 </style>
 </head>
 <body>
@@ -50,14 +48,14 @@ input::placeholder{color:var(--soft);opacity:1;font-weight:500}
     <button id="hear" type="button">Hear it</button>
   </header>
   <p id="say" role="status"></p>
-  <div id="tasks"></div>
   <div id="habits"></div>
+  <div id="tasks"></div>
 </main>
 <script>
 {
 // ---- Change these to make it yours ----
-const HABITS = ['Gym', 'Meditate', 'Mandarin', 'Journal'];
-const PROMPTS = ['Hardest thing today?', 'Second task', 'Third task'];
+const HABITS = ['Gym', 'Meditate', 'Mandarin', 'Run'];
+const PROMPTS = ['Hardest thing? (optional)', 'Second task (optional)', 'Third task (optional)'];
 const NEW_DAY_HOUR = 3; // finished items clear at 3 AM
 // ----------------------------------------
 
@@ -99,7 +97,7 @@ function rollDay() {
 $('tasks').style.cssText = 'display:flex;flex-direction:column;gap:1.2rem';
 const rows = PROMPTS.map((prompt, i) => {
   const row = document.createElement('div');
-  row.className = 'row' + (i ? '' : ' hard');
+  row.className = 'row';
   row.innerHTML = `<button type="button" class="task"><i class="box">${tick}</i><span></span></button>
     <button type="button" class="edit">Edit</button><input type="text" id="task${i}" autocomplete="off" maxlength="80">`;
   const [task, edit] = row.querySelectorAll('button');
@@ -138,17 +136,15 @@ const habitButtons = HABITS.map(name => {
   return b;
 });
 
+// The habits lead. Tasks only come up once they exist.
 function message() {
   if (!canSave) return "Can't save on this device";
-  const [hard, ...rest] = state.tasks;
-  const set = state.tasks.filter(t => t.text);
+  const left = HABITS.filter(n => !state.habits[n]), done = HABITS.length - left.length;
+  const tasks = state.tasks.filter(t => t.text && !t.done).length;
+  if (!left.length) return tasks ? `All ${HABITS.length} done. ${tasks} task${tasks > 1 ? 's' : ''} left.` : `All ${HABITS.length} done. That's the day.`;
+  if (done) return `${done} of ${HABITS.length} done. Next: ${left[0]}`;
   const h = new Date().getHours();
-  if (!set.length) return (h < 12 ? 'Good morning.' : h < 18 ? 'Good afternoon.' : 'Good evening.') + " What's the plan?";
-  if (hard.text && !hard.done) return 'Start with the hardest thing.';
-  const next = rest.find(t => t.text && !t.done);
-  if (next) return hard.done ? 'Hard one done. Keep going.' : 'Next up is below.';
-  const left = HABITS.filter(n => !state.habits[n]);
-  return left.length ? 'Tasks done. Left: ' + left[0] : 'Everything is done today.';
+  return (h < 12 ? 'Good morning.' : h < 18 ? 'Good afternoon.' : 'Good evening.') + ` First up: ${left[0]}`;
 }
 
 function draw() {
@@ -156,6 +152,8 @@ function draw() {
     const t = state.tasks[i], typing = r.editing || !t.text;
     r.task.hidden = r.edit.hidden = typing;
     r.field.hidden = !typing;
+    // Show the next empty slot only after the one above it is used.
+    r.row.hidden = i > 0 && !t.text && !state.tasks[i - 1].text && !r.editing;
     if (document.activeElement !== r.field) r.field.value = t.text;
     r.task.querySelector('span').textContent = t.text;
     r.task.setAttribute('aria-pressed', t.done);
@@ -180,8 +178,8 @@ function spoken() {
   const left = HABITS.filter(n => !state.habits[n]);
   return `It's ${now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}, ` +
     now.toLocaleDateString('en-US', { weekday: 'long' }) + '. ' +
-    (todo.length ? `First: ${todo[0]}. ` + (todo.length > 1 ? `Then: ${todo.slice(1).join(', and ')}. ` : '') : 'No tasks are waiting. ') +
-    (left.length ? `Still to check off: ${left.join(', ')}.` : 'All your habits are done.');
+    (left.length ? `Today: ${left.join(', ')}. ` : `All ${HABITS.length} are done. `) +
+    (todo.length ? `You also have: ${todo.join(', and ')}.` : '');
 }
 if (!('speechSynthesis' in window)) $('hear').hidden = true;
 $('hear').addEventListener('click', () => {
@@ -199,9 +197,8 @@ setInterval(clock, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) clock(); });
 
 // Put the wristband on the most useful control first.
-const first = state.tasks.findIndex(t => !t.text || !t.done);
-const start = rows[first < 0 ? 0 : first];
-(start.task.hidden ? start.field : start.task).focus();
+const first = HABITS.findIndex(n => !state.habits[n]);
+habitButtons[first < 0 ? 0 : first].focus();
 }
 </script>
 </body>
