@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Today</title>
+<meta name="claude:search" content="A one-screen daily planner sized for Meta Ray-Ban Display glasses. It shows the time, the hardest task first, two more tasks and four daily habits to check off, on a black background with bright lime accents. Works with arrow keys and Enter. Also known as a to-do list, daily checklist or morning screen.">
+<meta name="application-name" content="Today">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* 1rem = 10px on the 600x600 glasses display; everything scales down together on a phone */
+:root{color-scheme:dark;--ink:#fff;--soft:#c9d3da;--line:#6d7a83;--go:#d4ff4f}
+html{font-size:clamp(5px,calc(100vmin / 60),10px);background:#000}
+*{box-sizing:border-box;min-width:0;margin:0}
+[hidden]{display:none!important}
+body{background:#000;color:var(--ink);font:500 2.6rem/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{width:100%;max-width:60rem;min-height:60rem;margin:auto;padding:2.4rem;display:flex;flex-direction:column;gap:1.2rem}
+button,input{font:inherit;color:inherit;background:#000;border:.2rem solid var(--line);border-radius:1.6rem;text-align:left}
+button{cursor:pointer}
+/* Focus is shown by a thick ring and a filled surface, so it never depends on color alone */
+:focus{outline:.5rem solid var(--go);outline-offset:.1rem;background:#26300a}
+header{display:flex;align-items:center;gap:1.6rem}
+time{font-size:7.6rem;font-weight:700;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+#date{flex:1;color:var(--soft);font-size:2.4rem}
+#hear{padding:1.2rem 1.8rem;font-size:2.4rem}
+#say{font-size:2.7rem;font-weight:600;color:var(--go);min-height:3.3rem}
+.row{display:flex;gap:1.2rem;min-height:7rem}
+.row.hard{min-height:12.4rem}
+.task{flex:1;display:flex;align-items:center;gap:1.6rem;padding:.8rem 1.8rem}
+.hard .task,.hard input{font-size:3.6rem;font-weight:700;border-color:var(--go)}
+.task span{flex:1;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;line-clamp:1;overflow-wrap:anywhere}
+.hard .task span{-webkit-line-clamp:2;line-clamp:2}
+.edit{padding:0 1.6rem;font-size:2.2rem;color:var(--soft)}
+.row input{flex:1;width:100%;padding:.8rem 1.8rem;border-style:dashed}
+input::placeholder{color:var(--soft);opacity:1;font-weight:500}
+.box{flex:none;width:3.2rem;height:3.2rem;border:.3rem solid currentColor;border-radius:.8rem;display:grid;place-items:center}
+.box svg{width:2.4rem;height:2.4rem;opacity:0;stroke:#000;stroke-width:4;fill:none}
+[aria-pressed=true] .box{background:var(--go);border-color:var(--go)}
+[aria-pressed=true] .box svg{opacity:1}
+[aria-pressed=true] span{text-decoration:line-through;color:var(--soft)}
+#habits{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1.2rem;margin-top:auto}
+#habits button{display:flex;flex-direction:column;align-items:center;gap:.7rem;padding:1.1rem .4rem;font-size:2.2rem}
+#habits span{flex:none}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <time id="clock"></time>
+    <div id="date"></div>
+    <button id="hear" type="button">Hear it</button>
+  </header>
+  <p id="say" role="status"></p>
+  <div id="tasks"></div>
+  <div id="habits"></div>
+</main>
+<script>
+{
+// ---- Change these to make it yours ----
+const HABITS = ['Gym', 'Meditate', 'Mandarin', 'Journal'];
+const PROMPTS = ['Hardest thing today?', 'Second task', 'Third task'];
+const NEW_DAY_HOUR = 3; // finished items clear at 3 AM
+// ----------------------------------------
+
+const KEY = 'today-v1';
+const $ = id => document.getElementById(id);
+const tick = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l5 5L20 6"/></svg>';
+let canSave = true;
+
+const dayKey = () => {
+  const d = new Date(Date.now() - NEW_DAY_HOUR * 36e5);
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-');
+};
+const blank = () => ({ day: dayKey(), tasks: PROMPTS.map(() => ({ text: '', done: false })), habits: {} });
+
+let state = blank();
+try {
+  const old = JSON.parse(localStorage.getItem(KEY));
+  if (old && Array.isArray(old.tasks)) {
+    state = { day: old.day, habits: old.habits || {},
+      tasks: PROMPTS.map((_, i) => ({ text: String(old.tasks[i]?.text || ''), done: !!old.tasks[i]?.done })) };
+  }
+} catch { /* start fresh */ }
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); canSave = true; }
+  catch { canSave = false; }
+}
+
+// A new day clears what you finished and keeps what you didn't.
+function rollDay() {
+  if (state.day === dayKey()) return;
+  state.day = dayKey();
+  state.tasks = state.tasks.map(t => t.done ? { text: '', done: false } : t);
+  state.habits = {};
+  save();
+}
+
+// ---- Build the rows once, then update them in place so focus is never lost ----
+$('tasks').style.cssText = 'display:flex;flex-direction:column;gap:1.2rem';
+const rows = PROMPTS.map((prompt, i) => {
+  const row = document.createElement('div');
+  row.className = 'row' + (i ? '' : ' hard');
+  row.innerHTML = `<button type="button" class="task"><i class="box">${tick}</i><span></span></button>
+    <button type="button" class="edit">Edit</button><input type="text" id="task${i}" autocomplete="off" maxlength="80">`;
+  const [task, edit] = row.querySelectorAll('button');
+  const field = row.querySelector('input');
+  field.placeholder = prompt;
+  field.setAttribute('aria-label', prompt);
+  edit.setAttribute('aria-label', 'Edit: ' + prompt);
+  const r = { row, task, edit, field, editing: false };
+
+  task.addEventListener('click', () => {
+    state.tasks[i].done = !state.tasks[i].done;
+    save(); draw();
+  });
+  edit.addEventListener('click', () => { r.editing = true; draw(); field.focus(); });
+  field.addEventListener('change', () => {
+    const text = field.value.trim();
+    if (text !== state.tasks[i].text) state.tasks[i] = { text, done: false };
+    r.editing = false;
+    save(); draw();
+    (text ? task : field).focus();
+  });
+  field.addEventListener('blur', () => setTimeout(() => {
+    if (r.editing && document.activeElement !== field) { r.editing = false; draw(); }
+  }, 0));
+  $('tasks').append(row);
+  return r;
+});
+
+const habitButtons = HABITS.map(name => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.innerHTML = `<i class="box">${tick}</i><span></span>`;
+  b.querySelector('span').textContent = name;
+  b.addEventListener('click', () => { state.habits[name] = !state.habits[name]; save(); draw(); });
+  $('habits').append(b);
+  return b;
+});
+
+function message() {
+  if (!canSave) return "Can't save on this device";
+  const [hard, ...rest] = state.tasks;
+  const set = state.tasks.filter(t => t.text);
+  const h = new Date().getHours();
+  if (!set.length) return (h < 12 ? 'Good morning.' : h < 18 ? 'Good afternoon.' : 'Good evening.') + " What's the plan?";
+  if (hard.text && !hard.done) return 'Start with the hardest thing.';
+  const next = rest.find(t => t.text && !t.done);
+  if (next) return hard.done ? 'Hard one done. Keep going.' : 'Next up is below.';
+  const left = HABITS.filter(n => !state.habits[n]);
+  return left.length ? 'Tasks done. Left: ' + left[0] : 'Everything is done today.';
+}
+
+function draw() {
+  rows.forEach((r, i) => {
+    const t = state.tasks[i], typing = r.editing || !t.text;
+    r.task.hidden = r.edit.hidden = typing;
+    r.field.hidden = !typing;
+    if (document.activeElement !== r.field) r.field.value = t.text;
+    r.task.querySelector('span').textContent = t.text;
+    r.task.setAttribute('aria-pressed', t.done);
+  });
+  habitButtons.forEach((b, i) => b.setAttribute('aria-pressed', !!state.habits[HABITS[i]]));
+  const m = message();
+  if ($('say').textContent !== m) $('say').textContent = m;
+}
+
+function clock() {
+  const now = new Date();
+  $('clock').textContent = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M/i, '');
+  $('date').textContent = now.toLocaleDateString('en-US', { weekday: 'long' }) + ', ' +
+    now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  rollDay(); draw();
+}
+
+// ---- Read the day out loud ----
+function spoken() {
+  const now = new Date();
+  const todo = state.tasks.filter(t => t.text && !t.done).map(t => t.text);
+  const left = HABITS.filter(n => !state.habits[n]);
+  return `It's ${now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}, ` +
+    now.toLocaleDateString('en-US', { weekday: 'long' }) + '. ' +
+    (todo.length ? `First: ${todo[0]}. ` + (todo.length > 1 ? `Then: ${todo.slice(1).join(', and ')}. ` : '') : 'No tasks are waiting. ') +
+    (left.length ? `Still to check off: ${left.join(', ')}.` : 'All your habits are done.');
+}
+if (!('speechSynthesis' in window)) $('hear').hidden = true;
+$('hear').addEventListener('click', () => {
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(spoken());
+    u.lang = 'en-US';
+    u.onerror = e => { if (!/cancel|interrupt/.test(e.error)) $('say').textContent = "Sound isn't available here"; };
+    speechSynthesis.speak(u);
+  } catch { $('say').textContent = "Sound isn't available here"; }
+});
+
+clock();
+setInterval(clock, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) clock(); });
+
+// Put the wristband on the most useful control first.
+const first = state.tasks.findIndex(t => !t.text || !t.done);
+const start = rows[first < 0 ? 0 : first];
+(start.task.hidden ? start.field : start.task).focus();
+}
+</script>
+</body>
+</html>
