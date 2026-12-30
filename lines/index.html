@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lines</title>
+<meta name="claude:search" content="Chinese phrase cards sized for Meta Ray-Ban Display glasses. Scroll through your own lines with characters, pinyin and English, or practice by recalling the Chinese from the English with a hint first. Lines come from a Google Sheet you edit on your phone. Large white characters and lime accents on black. Also known as Mandarin flashcards, a phrasebook or a vocab teleprompter.">
+<meta name="application-name" content="Lines">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/* 1rem = 10px on the 600x600 glasses display; everything scales down together on a phone */
+:root{color-scheme:dark;--soft:#c9d3da;--line:#6d7a83;--go:#d4ff4f}
+html{font-size:clamp(5px,calc(100vmin / 60),10px);background:#000}
+*{box-sizing:border-box;min-width:0;margin:0}
+[hidden]{display:none!important}
+body{background:#000;color:#fff;font:500 2.6rem/1.25 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Noto Sans SC","Noto Sans CJK SC",sans-serif}
+main{width:100%;max-width:60rem;height:60rem;margin:auto;padding:2.4rem;display:flex;flex-direction:column;gap:1.4rem}
+button{font:inherit;color:inherit;background:#000;border:.2rem solid var(--line);border-radius:1.6rem;padding:1.2rem 2rem;cursor:pointer}
+:focus{outline:.5rem solid var(--go);outline-offset:.1rem;background:#26300a}
+h1{font-size:5rem;line-height:1}
+.top{display:flex;justify-content:space-between;gap:2rem;color:var(--soft);font-size:2.4rem;min-height:3rem}
+.big{min-height:11rem;font-size:4.4rem;font-weight:700;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:2rem}
+.big small{font-size:2.3rem;font-weight:500;color:var(--soft)}
+#scroll{border-color:var(--go)}
+#sets{display:flex;align-items:center;justify-content:space-between;gap:2rem;text-align:left}
+#sets span{color:var(--soft)}
+#note{color:var(--soft);font-size:2.4rem;margin-top:auto}
+#card{flex:1;border:0;padding:0;border-radius:0;display:flex;flex-direction:column;justify-content:center;gap:1.8rem;text-align:left}
+#card:focus{outline:0;background:none}
+.near{color:#8b98a1;font-size:3rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:3.8rem}
+.now{border-left:.6rem solid var(--go);padding-left:2.2rem;display:flex;flex-direction:column;gap:.8rem;min-height:26rem;justify-content:center}
+#main{font-weight:700;line-height:1.15;overflow-wrap:anywhere}
+#mid{color:var(--go);font-size:3.4rem;font-weight:600}
+#low{font-size:3rem;color:var(--soft)}
+#tip{color:var(--soft);font-size:2.3rem;min-height:2.9rem}
+#tip.new{color:var(--go);font-weight:700}
+</style>
+</head>
+<body>
+<main id="home">
+  <div class="top"><span id="count"></span><span id="sync"></span></div>
+  <h1>Lines</h1>
+  <button id="scroll" class="big" type="button">Scroll<small>see everything</small></button>
+  <button id="practice" class="big" type="button">Practice<small>English first</small></button>
+  <button id="sets" type="button"><span>Set</span><b id="setName"></b></button>
+  <p id="note" role="status"></p>
+</main>
+
+<main id="view" hidden>
+  <div class="top"><span id="where"></span><span id="pos"></span></div>
+  <button id="card" type="button">
+    <div class="near" id="prev"></div>
+    <div class="now" aria-live="polite"><div id="main"></div><div id="mid"></div><div id="low"></div></div>
+    <div class="near" id="next"></div>
+  </button>
+  <div id="tip"></div>
+</main>
+
+<script src="pinyin-pro.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const SAMPLE = [
+  { zh: '你过得好吗', en: 'How have you been?', set: 'Sample' },
+  { zh: '好久不见', en: 'Long time no see', set: 'Sample' },
+  { zh: '你今天忙不忙', en: 'Are you busy today?', set: 'Sample' },
+  { zh: '我还在学中文，请说慢一点', en: "I'm still learning Chinese, please speak slower", set: 'Sample' },
+];
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* still works for now */ } },
+};
+
+// The sheet comes from the app's address: ?sheet=THE_SHEET_ID (a full sheet link works too).
+const asked = new URLSearchParams(location.search).get('sheet') || '';
+const sheet = (asked.match(/\/d\/([\w-]+)/) || asked.match(/^([\w-]{20,})$/) || [])[1] || '';
+const CACHE = 'lines-v1:' + sheet;
+
+let lines = (sheet && store.get(CACHE)) || (sheet ? [] : SAMPLE);
+let set = '', mode = '', deck = [], at = 0, step = 0, touched = 0, tipUntil = 0, problem = '', loaded = false;
+
+// The library reads 得 after a verb as "dé". In everyday sentences it is the neutral "de"
+// (过得好 = guò de hǎo), apart from a few words where it really is dé.
+const DE = /(得到|得了|得意|得分|得奖|得体|获得|取得|难得|值得|心得|所得|赢得|不得不|不得了)/g;
+const fixDe = (zh, sounds) => {
+  const keep = new Set();
+  for (const m of zh.matchAll(DE)) for (let i = 0; i < m[0].length; i++) if (m[0][i] === '得') keep.add(m.index + i);
+  const c = [...zh];
+  return c.map((ch, i) => {
+    if (ch === '得' && !keep.has(i)) return /[我你您他她它们咱谁还就都也总]/.test(c[i - 1] || '') ? 'děi' : 'de';   // 我得走 = have to
+    if (ch === '长' && c[i + 1] === '得') return 'zhǎng';
+    if (ch === '字' && c[i - 1] === '名') return 'zi';
+    return sounds[i];
+  });
+};
+const py = zh => { try {
+    const all = pinyinPro.pinyin(zh, { type: 'array' });
+    const parts = all.length === [...zh].length ? fixDe(zh, all) : all;
+    let out = '';
+    [...parts].forEach((p, k) => {
+      const han = /[\u3400-\u9fff]/.test([...zh][k] || ''), was = /[\u3400-\u9fff]/.test([...zh][k - 1] || '');
+      out += (k && (han || was) ? ' ' : '') + p;
+    });
+    return out.replace(/\s*[，、]\s*/g, ', ').replace(/。/g, '.').replace(/？/g, '?').replace(/！/g, '!').replace(/\s+([,.?!])/g, '$1').replace(/ +/g, ' ').trim(); } catch { return ''; } };
+// The hint gives the first letter of each syllable, so you still have to pull the line from memory.
+const hint = zh => { try { return pinyinPro.pinyin(zh, { pattern: 'first', toneType: 'none', type: 'array', nonZh: 'removed' }).join('  '); } catch { return zh[0]; } };
+const key = l => l.zh + '|' + l.set;
+const setsOf = () => [...new Set(lines.map(l => l.set).filter(Boolean))];
+const inSet = () => lines.filter(l => !set || l.set === set);
+
+// ---- Read the sheet: A = Chinese, B = English, C = set name, D = your own pinyin (optional) ----
+function load() {
+  if (!sheet) return;
+  const name = 'gotLines' + Date.now(), tag = document.createElement('script');
+  const done = () => { clearTimeout(timer); delete window[name]; tag.remove(); };
+  const fail = () => { done(); problem = lines.length ? 'Offline: showing saved lines' : "Can't read your sheet. Share it as: Anyone with the link, Viewer."; draw(); };
+  const timer = setTimeout(fail, 12000);
+  window[name] = r => {
+    done();
+    if (r.status === 'error' || !r.table) return fail();
+    const cell = c => c && c.v != null ? String(c.v).trim() : '';
+    const got = r.table.rows.map(({ c }) => ({ zh: cell(c[0]), en: cell(c[1]).replace(/^#.*|^Loading\.\.\.$/, ''), set: cell(c[2]), py: cell(c[3]) }))
+      .filter(l => /[\u3400-\u9fff]/.test(l.zh)).reverse();   // newest line first; skips the header
+    problem = ''; accept(got);
+  };
+  tag.onerror = fail;
+  tag.src = `https://docs.google.com/spreadsheets/d/${sheet}/gviz/tq?headers=0&tq=${encodeURIComponent('select A,B,C,D')}&tqx=responseHandler:${name}&_=${Date.now()}`;
+  document.head.append(tag);
+}
+function accept(got) {
+  const old = new Set(lines.map(key)), fresh = got.filter(l => !old.has(key(l)));
+  const first = !loaded && !lines.length; loaded = true;
+  lines = got; store.set(CACHE, got);
+  if (set && !setsOf().includes(set)) set = '';
+  if (mode) {
+    const here = deck[at], idle = Date.now() - touched > 8000;
+    if (mode === 'scroll') {
+      deck = inSet();
+      const same = here ? deck.findIndex(l => key(l) === key(here)) : 0;
+      at = fresh.length && idle && !first ? Math.max(0, deck.findIndex(l => key(l) === key(fresh[0]))) : Math.max(0, same);
+    } else {
+      // Keep the shuffled order; drop deleted lines, refresh edited ones, add new ones at the end.
+      const now = new Map(inSet().map(l => [key(l), l])), kept = deck.filter(l => now.has(key(l))).map(l => now.get(key(l)));
+      const have = new Set(kept.map(key));
+      deck = [...kept, ...[...now.values()].filter(l => !have.has(key(l)))];
+      const same = here ? deck.findIndex(l => key(l) === key(here)) : 0;
+      if (same < 0) step = 0;
+      at = Math.min(Math.max(0, same), Math.max(0, deck.length - 1));
+    }
+    if (!deck.length) return home();
+  }
+  if (fresh.length && !first) { $('tip').textContent = fresh.length > 1 ? `${fresh.length} new lines` : `New: ${fresh[0].zh}`; $('tip').className = 'new'; tipUntil = Date.now() + 5000; }
+  draw();
+}
+
+// ---- Screens ----
+const fit = (s, zh) => (zh ? (s.length <= 5 ? 9 : s.length <= 8 ? 6.2 : s.length <= 16 ? 5 : 4) : (s.length <= 14 ? 6 : s.length <= 40 ? 4.6 : 3.6)) + 'rem';
+function draw() {
+  $('home').hidden = !!mode; $('view').hidden = !mode;
+  if (!mode) {
+    const n = inSet().length;
+    $('count').textContent = lines.length ? `${n} line${n === 1 ? '' : 's'}` : '';
+    $('sync').textContent = !sheet ? 'Sample lines' : '';
+    $('setName').textContent = set || 'All'; $('sets').hidden = setsOf().length < 2;
+    $('scroll').disabled = $('practice').disabled = !n;
+    $('note').textContent = problem || (sheet ? (lines.length ? '' : loaded ? 'Your sheet has no Chinese lines yet.' : 'Getting your lines...') : 'Add your sheet to this app\'s link to use your own lines.');
+    // Buttons can't hold the selection while disabled, so pick one up once lines arrive.
+    if (n && (!document.activeElement || document.activeElement === document.body)) $('scroll').focus();
+    return;
+  }
+  const l = deck[at], show = (id, t) => { $(id).textContent = t || ''; $(id).hidden = !t; };
+  $('where').textContent = (mode === 'scroll' ? 'Scroll' : 'Practice') + (set ? ': ' + set : '');
+  $('pos').textContent = `${at + 1} of ${deck.length}`;
+  if (mode === 'scroll') {
+    $('main').textContent = l.zh; $('main').style.fontSize = fit(l.zh, true); $('main').lang = 'zh-CN';
+    show('mid', l.py || py(l.zh)); show('low', l.en);
+    $('prev').textContent = deck[at - 1]?.zh || ''; $('next').textContent = deck[at + 1]?.zh || '';
+  } else {
+    const ask = l.en || py(l.zh), end = step === 2;
+    $('main').textContent = end ? l.zh : ask; $('main').style.fontSize = fit(end ? l.zh : ask, end); $('main').lang = end ? 'zh-CN' : 'en';
+    show('mid', end ? l.py || py(l.zh) : step === 1 ? hint(l.zh) : ''); show('low', end ? l.en : '');
+    $('prev').textContent = $('next').textContent = '';
+  }
+  if (Date.now() > tipUntil) {
+    $('tip').className = '';
+    $('tip').textContent = mode === 'scroll' ? 'Pinch to hear it. Swipe left for menu.'
+      : ['Say it, then pinch for a hint', 'Pinch for the answer', 'Pinch for the next one'][step];
+  }
+}
+function open(m) {
+  const list = inSet(); if (!list.length) return;
+  mode = m; at = 0; step = 0; touched = Date.now(); tipUntil = 0;
+  deck = m === 'scroll' ? list : list.map(l => [Math.random(), l]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
+  if (location.hash !== '#cards') location.hash = 'cards';   // so the Back gesture returns to the menu
+  draw(); $('card').focus();
+}
+function home() {
+  const from = mode; mode = ''; draw();
+  if (location.hash === '#cards') history.back();
+  $(from === 'practice' ? 'practice' : 'scroll').focus();
+}
+function move(d) {
+  touched = Date.now(); step = 0; tipUntil = 0;
+  at = mode === 'practice' ? (at + d + deck.length) % deck.length : Math.min(deck.length - 1, Math.max(0, at + d));
+  draw();
+}
+function speak(zh) {
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(zh); u.lang = 'zh-CN'; u.rate = 0.85;
+    const v = speechSynthesis.getVoices().find(v => /^zh([-_]CN|[-_]Hans)?/i.test(v.lang)); if (v) u.voice = v;
+    u.onerror = e => { if (!/cancel|interrupt/.test(e.error)) { $('tip').textContent = "No Chinese voice here"; tipUntil = Date.now() + 3000; } };
+    speechSynthesis.speak(u);
+  } catch { /* no sound on this device */ }
+}
+
+// ---- Controls ----
+$('scroll').addEventListener('click', () => open('scroll'));
+$('practice').addEventListener('click', () => open('practice'));
+$('sets').addEventListener('click', () => { const s = ['', ...setsOf()]; set = s[(s.indexOf(set) + 1) % s.length]; draw(); });
+$('card').addEventListener('click', () => {
+  touched = Date.now(); tipUntil = 0;
+  if (mode === 'scroll') return speak(deck[at].zh);
+  if (step === 2) return move(1);
+  step++; draw(); if (step === 2) speak(deck[at].zh);
+});
+document.addEventListener('keydown', e => {
+  if (!mode) return;                         // the menu uses the glasses' own navigation
+  const go = { ArrowDown: () => move(1), ArrowUp: () => move(-1), ArrowLeft: home, ArrowRight: () => {} }[e.key];
+  if (go) { e.preventDefault(); go(); }
+});
+// Finger scrolling for the phone preview
+let y0 = null, x0 = null;
+$('view').addEventListener('touchstart', e => { y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; }, { passive: true });
+$('view').addEventListener('touchend', e => {
+  const dy = e.changedTouches[0].clientY - y0, dx = e.changedTouches[0].clientX - x0;
+  if (Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx)) { e.preventDefault(); move(dy < 0 ? 1 : -1); }
+  else if (dx < -50) { e.preventDefault(); home(); }
+});
+addEventListener('hashchange', () => { if (location.hash !== '#cards' && mode) { const m = mode; mode = ''; draw(); $(m === 'practice' ? 'practice' : 'scroll').focus(); } });
+
+if (location.hash === '#cards') history.replaceState(null, '', location.pathname + location.search);
+draw(); $('scroll').focus(); load();
+setInterval(() => { if (!document.hidden) load(); }, 20000);
+setInterval(() => { if (mode && tipUntil && Date.now() > tipUntil) { tipUntil = 0; draw(); } }, 500);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+}
+</script>
+</body>
+</html>
